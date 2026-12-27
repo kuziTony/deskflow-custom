@@ -11,7 +11,10 @@
 #include "base/Log.h"
 #include "platform/MSWindowsClipboardBitmapConverter.h"
 #include "platform/MSWindowsClipboardFacade.h"
+#include "platform/MSWindowsClipboardFilesConverter.h"
 #include "platform/MSWindowsClipboardHTMLConverter.h"
+#include "platform/MSWindowsClipboardImageDIBConverter.h"
+#include "platform/MSWindowsClipboardPNGConverter.h"
 #include "platform/MSWindowsClipboardUTF16Converter.h"
 
 //
@@ -27,6 +30,9 @@ MSWindowsClipboard::MSWindowsClipboard(HWND window)
       m_deleteFacade(true)
 {
   // add converters, most desired first
+  m_converters.push_back(new MSWindowsClipboardFilesConverter);
+  m_converters.push_back(new MSWindowsClipboardPNGConverter);
+  m_converters.push_back(new MSWindowsClipboardImageDIBConverter);
   m_converters.push_back(new MSWindowsClipboardUTF16Converter);
   m_converters.push_back(new MSWindowsClipboardBitmapConverter);
   m_converters.push_back(new MSWindowsClipboardHTMLConverter);
@@ -101,9 +107,25 @@ void MSWindowsClipboard::add(Format format, const std::string &data)
         LOG_DEBUG("add %d bytes to clipboard format: %d", data.size(), format);
         m_facade->write(win32Data, converter->getWin32Format());
         isSucceeded = true;
-        break;
       } else {
         LOG_DEBUG("failed to convert clipboard data to platform format");
+      }
+    }
+  }
+
+  if (isSucceeded && format == Format::Files) {
+    static const UINT s_dropEffectFormat = RegisterClipboardFormat(TEXT("Preferred DropEffect"));
+    if (s_dropEffectFormat != 0) {
+      HGLOBAL dropEffectData = GlobalAlloc(GMEM_MOVEABLE | GMEM_DDESHARE, sizeof(DWORD));
+      if (dropEffectData != nullptr) {
+        auto *effect = static_cast<DWORD *>(GlobalLock(dropEffectData));
+        if (effect != nullptr) {
+          *effect = 1; // DROPEFFECT_COPY
+          GlobalUnlock(dropEffectData);
+          m_facade->write(dropEffectData, s_dropEffectFormat);
+        } else {
+          GlobalFree(dropEffectData);
+        }
       }
     }
   }
@@ -154,6 +176,10 @@ IClipboard::Time MSWindowsClipboard::getTime() const
 
 bool MSWindowsClipboard::has(Format format) const
 {
+  if ((format == Format::Image || format == Format::Bitmap) && IsClipboardFormatAvailable(CF_HDROP)) {
+    return false;
+  }
+
   for (ConverterList::const_iterator index = m_converters.begin(); index != m_converters.end(); ++index) {
     IMSWindowsClipboardConverter *converter = *index;
     if (converter->getFormat() == format) {
@@ -167,34 +193,33 @@ bool MSWindowsClipboard::has(Format format) const
 
 std::string MSWindowsClipboard::get(Format format) const
 {
-  // find the converter for the first clipboard format we can handle
-  IMSWindowsClipboardConverter *converter = nullptr;
+  bool foundConverter = false;
   for (ConverterList::const_iterator index = m_converters.begin(); index != m_converters.end(); ++index) {
-
-    converter = *index;
-    if (converter->getFormat() == format) {
-      break;
+    IMSWindowsClipboardConverter *converter = *index;
+    if (converter->getFormat() != format) {
+      continue;
     }
-    converter = nullptr;
+    foundConverter = true;
+    const UINT win32Format = converter->getWin32Format();
+    if (win32Format == 0 || !IsClipboardFormatAvailable(win32Format)) {
+      continue;
+    }
+
+    HANDLE win32Data = GetClipboardData(win32Format);
+    if (win32Data == nullptr) {
+      continue;
+    }
+
+    std::string converted = converter->toIClipboard(win32Data);
+    if (!converted.empty() || format != Format::Image) {
+      return converted;
+    }
   }
 
-  // if no converter then we don't recognize any formats
-  if (converter == nullptr) {
+  if (!foundConverter) {
     LOG_WARN("no converter for format %d", format);
-    return std::string();
   }
-
-  // get a handle to the clipboard data
-  HANDLE win32Data = GetClipboardData(converter->getWin32Format());
-  if (win32Data == nullptr) {
-    // nb: can't cause this using integ tests; this is only caused when
-    // the selected converter returns an invalid format -- which you
-    // cannot cause using public functions.
-    return std::string();
-  }
-
-  // convert
-  return converter->toIClipboard(win32Data);
+  return std::string();
 }
 
 void MSWindowsClipboard::clearConverters()

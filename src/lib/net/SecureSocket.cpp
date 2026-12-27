@@ -19,6 +19,7 @@
 #include "net/TSocketMultiplexerMethodJob.h"
 #include <net/SslLogger.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <iterator>
@@ -184,7 +185,8 @@ TCPSocket::JobResult SecureSocket::doWrite()
   if (m_writeRetry) {
     bufferSize = m_writeRetrySize;
   } else {
-    bufferSize = m_outputBuffer.getSize();
+    constexpr uint32_t kMaxSslWriteChunk = 64 * 1024;
+    bufferSize = static_cast<int>(std::min<uint32_t>(m_outputBuffer.getSize(), kMaxSslWriteChunk));
     if (bufferSize != 0) {
       if (bufferSize > m_writeStaticBufferSize) {
         m_writeStaticBuffer = realloc(m_writeStaticBuffer, bufferSize);
@@ -358,6 +360,8 @@ void SecureSocket::initContext(bool server)
 
   if (m_ssl->m_context == nullptr) {
     SslLogger::logError();
+  } else {
+    SSL_CTX_set_mode(m_ssl->m_context, SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
   }
 
   if (m_securityLevel == SecurityLevel::PeerAuth) {

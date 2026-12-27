@@ -10,6 +10,7 @@
 #include "base/Log.h"
 
 #include <assert.h>
+#include <limits>
 #include <vector>
 
 //
@@ -83,33 +84,76 @@ std::string IClipboard::marshall(const IClipboard *clipboard)
   assert(clipboard != nullptr);
 
   std::string data;
-  static const auto totalClipboardFormats = static_cast<int>(Format::TotalFormats);
-  std::vector<std::string> formatData;
-  formatData.resize(totalClipboardFormats);
+  static const auto totalClipboardFormats = static_cast<size_t>(Format::TotalFormats);
+  std::vector<std::string> formatData(totalClipboardFormats);
+  std::vector<bool> includeFormat(totalClipboardFormats, false);
+
   // FIXME -- use current time
   if (clipboard->open(0)) {
+    const auto filesIdx = static_cast<size_t>(Format::Files);
+    const auto imageIdx = static_cast<size_t>(Format::Image);
+    const auto bitmapIdx = static_cast<size_t>(Format::Bitmap);
 
-    // compute size of marshalled data
-    uint32_t size = 4;
-    uint32_t numFormats = 0;
-    for (uint32_t format = 0; format != totalClipboardFormats; ++format) {
-      if (clipboard->has(static_cast<IClipboard::Format>(format))) {
-        ++numFormats;
-        formatData[format] = clipboard->get(static_cast<IClipboard::Format>(format));
-        size += 4 + 4 + (uint32_t)formatData[format].size();
+    if (clipboard->has(Format::Files)) {
+      formatData[filesIdx] = clipboard->get(Format::Files);
+      if (!formatData[filesIdx].empty()) {
+        includeFormat[filesIdx] = true;
+      }
+    } else {
+      bool hasValidImage = false;
+      if (clipboard->has(Format::Image)) {
+        formatData[imageIdx] = clipboard->get(Format::Image);
+        hasValidImage = !formatData[imageIdx].empty();
+        includeFormat[imageIdx] = hasValidImage;
+      }
+
+      for (size_t format = 0; format != totalClipboardFormats; ++format) {
+        if (format == filesIdx || format == imageIdx) {
+          continue;
+        }
+        if (format == bitmapIdx && hasValidImage) {
+          continue;
+        }
+        const auto eFormat = static_cast<IClipboard::Format>(format);
+        if (clipboard->has(eFormat)) {
+          formatData[format] = clipboard->get(eFormat);
+          includeFormat[format] = true;
+        }
       }
     }
 
-    // allocate space
-    data.reserve(size);
+    // compute size of marshalled data with 64-bit overflow check
+    uint64_t size = 4;
+    uint32_t numFormats = 0;
+    bool overflow = false;
+    for (size_t format = 0; format != totalClipboardFormats; ++format) {
+      if (includeFormat[format]) {
+        const uint64_t payloadSize = formatData[format].size();
+        if (payloadSize > std::numeric_limits<uint32_t>::max() - 8ULL ||
+            size > std::numeric_limits<uint32_t>::max() - (8ULL + payloadSize)) {
+          overflow = true;
+          break;
+        }
+        ++numFormats;
+        size += 8ULL + payloadSize;
+      }
+    }
 
-    // marshall the data
-    writeUInt32(&data, numFormats);
-    for (uint32_t format = 0; format != totalClipboardFormats; ++format) {
-      if (clipboard->has(static_cast<IClipboard::Format>(format))) {
-        writeUInt32(&data, format);
-        writeUInt32(&data, (uint32_t)formatData[format].size());
-        data += formatData[format];
+    if (overflow) {
+      LOG_ERR("clipboard marshall: payload exceeds 32-bit protocol limit");
+      writeUInt32(&data, 0);
+    } else {
+      // allocate space
+      data.reserve(static_cast<size_t>(size));
+
+      // marshall the data
+      writeUInt32(&data, numFormats);
+      for (size_t format = 0; format != totalClipboardFormats; ++format) {
+        if (includeFormat[format]) {
+          writeUInt32(&data, static_cast<uint32_t>(format));
+          writeUInt32(&data, static_cast<uint32_t>(formatData[format].size()));
+          data += formatData[format];
+        }
       }
     }
     clipboard->close();
@@ -135,10 +179,31 @@ bool IClipboard::copy(IClipboard *dst, const IClipboard *src, Time time)
   if (src->open(time)) {
     if (dst->open(time)) {
       if (dst->empty()) {
-        for (int32_t format = 0; format != static_cast<int>(Format::TotalFormats); ++format) {
-          auto eFormat = (IClipboard::Format)format;
-          if (src->has(eFormat)) {
-            dst->add(eFormat, src->get(eFormat));
+        if (src->has(Format::Files)) {
+          const std::string filesData = src->get(Format::Files);
+          if (!filesData.empty()) {
+            dst->add(Format::Files, filesData);
+          }
+        } else {
+          bool hasValidImage = false;
+          if (src->has(Format::Image)) {
+            const std::string imageData = src->get(Format::Image);
+            if (!imageData.empty()) {
+              dst->add(Format::Image, imageData);
+              hasValidImage = true;
+            }
+          }
+          for (int32_t format = 0; format != static_cast<int>(Format::TotalFormats); ++format) {
+            const auto eFormat = static_cast<IClipboard::Format>(format);
+            if (eFormat == Format::Files || eFormat == Format::Image) {
+              continue;
+            }
+            if (eFormat == Format::Bitmap && hasValidImage) {
+              continue;
+            }
+            if (src->has(eFormat)) {
+              dst->add(eFormat, src->get(eFormat));
+            }
           }
         }
         success = true;

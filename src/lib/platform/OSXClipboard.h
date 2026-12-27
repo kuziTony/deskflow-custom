@@ -43,6 +43,8 @@ private:
   using ConverterList = std::vector<IOSXClipboardConverter *>;
 
   mutable Time m_time;
+  mutable long m_lastChangeCount = 0;
+  mutable long m_ownedChangeCount = -1;
   ConverterList m_converters;
   PasteboardRef m_pboard;
 };

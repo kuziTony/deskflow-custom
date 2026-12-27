@@ -24,6 +24,9 @@ private Q_SLOTS:
   void unMarshalLongerText();
   void unMarshalTextAndHtml();
   void equalClipboards();
+  void imageFormatSuppressesBitmap();
+  void filesFormatSuppressesOtherFormats();
+  void clipboardFilesPackUnpackAndSecurity();
 
 private:
   const std::string kTestString1 = "deskflow rocks";

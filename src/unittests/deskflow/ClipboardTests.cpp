@@ -8,7 +8,12 @@
 
 #include "ClipboardTests.h"
 
+#include "common/ClipboardFiles.h"
 #include "deskflow/Clipboard.h"
+
+#include <QDir>
+#include <QFile>
+#include <QTemporaryDir>
 
 void ClipboardTests::initTestCase()
 {
@@ -228,6 +233,159 @@ void ClipboardTests::equalClipboards()
   clipboard2.open(0);
   QCOMPARE(clipboard2.get(IClipboard::Format::Text), kTestString1);
   clipboard2.close();
+}
+
+void ClipboardTests::imageFormatSuppressesBitmap()
+{
+  using enum IClipboard::Format;
+
+  const std::string fakePng("\x89PNG\r\n\x1a\nfake-png-body", 21);
+  const std::string fakeBmp("fake-uncompressed-bmp-data");
+
+  Clipboard src;
+  src.open(0);
+  src.add(Text, kTestString1);
+  src.add(Bitmap, fakeBmp);
+  src.add(Image, fakePng);
+  src.close();
+
+  // Marshall should include Text + Image, suppressing redundant Bitmap
+  const std::string wire = src.marshall();
+  Clipboard dst;
+  dst.unmarshall(wire, 0);
+  dst.open(0);
+  QVERIFY(dst.has(Text));
+  QCOMPARE(dst.get(Text), kTestString1);
+  QVERIFY(dst.has(Image));
+  QCOMPARE(dst.get(Image), fakePng);
+  QVERIFY(!dst.has(Bitmap));
+  dst.close();
+
+  // Legacy Bitmap-only clipboard must still marshall/unmarshall normally
+  Clipboard legacySrc;
+  legacySrc.open(0);
+  legacySrc.add(Bitmap, fakeBmp);
+  legacySrc.close();
+
+  Clipboard legacyDst;
+  legacyDst.unmarshall(legacySrc.marshall(), 0);
+  legacyDst.open(0);
+  QVERIFY(legacyDst.has(Bitmap));
+  QCOMPARE(legacyDst.get(Bitmap), fakeBmp);
+  QVERIFY(!legacyDst.has(Image));
+  legacyDst.close();
+}
+
+void ClipboardTests::filesFormatSuppressesOtherFormats()
+{
+  using enum IClipboard::Format;
+
+  const std::string fakeFiles("DFF1fake-file-payload");
+
+  Clipboard src;
+  src.open(0);
+  src.add(Text, "report.pdf");
+  src.add(Bitmap, "finder-icon-bmp");
+  src.add(Image, "\x89PNG\r\n\x1a\nfinder-icon-png");
+  src.add(Files, fakeFiles);
+  src.close();
+
+  Clipboard copied;
+  QVERIFY(Clipboard::copy(&copied, &src));
+  copied.open(0);
+  QVERIFY(copied.has(Files));
+  QCOMPARE(copied.get(Files), fakeFiles);
+  QVERIFY(!copied.has(Text));
+  QVERIFY(!copied.has(Bitmap));
+  QVERIFY(!copied.has(Image));
+  copied.close();
+
+  Clipboard unmarshalled;
+  unmarshalled.unmarshall(src.marshall(), 0);
+  unmarshalled.open(0);
+  QVERIFY(unmarshalled.has(Files));
+  QCOMPARE(unmarshalled.get(Files), fakeFiles);
+  QVERIFY(!unmarshalled.has(Text));
+  QVERIFY(!unmarshalled.has(Bitmap));
+  QVERIFY(!unmarshalled.has(Image));
+  unmarshalled.close();
+}
+
+void ClipboardTests::clipboardFilesPackUnpackAndSecurity()
+{
+  using deskflow::clipboard::ClipboardFiles;
+  using deskflow::clipboard::FileEntry;
+
+  QTemporaryDir srcDir;
+  QTemporaryDir stageDir;
+  QVERIFY(srcDir.isValid());
+  QVERIFY(stageDir.isValid());
+
+  const QString pdfPath = srcDir.filePath(QStringLiteral("项目报告.pdf"));
+  const QString docxPath = srcDir.filePath(QStringLiteral("合同.docx"));
+  const QString subDirPath = srcDir.filePath(QStringLiteral("附件目录"));
+  QVERIFY(QDir().mkpath(subDirPath));
+  const QString nestedPath = QDir(subDirPath).filePath(QStringLiteral("预算表.xlsx"));
+
+  const QByteArray pdfBytes("%PDF-1.7 sample pdf content 1234567890");
+  const QByteArray docxBytes("PK\x03\x04sample docx archive content", 31);
+  const QByteArray xlsxBytes("PK\x03\x04sample xlsx archive content", 31);
+
+  auto writeBytes = [](const QString &path, const QByteArray &bytes) {
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+      return false;
+    }
+    return f.write(bytes) == bytes.size();
+  };
+  QVERIFY(writeBytes(pdfPath, pdfBytes));
+  QVERIFY(writeBytes(docxPath, docxBytes));
+  QVERIFY(writeBytes(nestedPath, xlsxBytes));
+
+  const QStringList inputPaths{pdfPath, docxPath, subDirPath};
+  QVERIFY(ClipboardFiles::hasValidLocalPaths(inputPaths));
+
+  // Limit enforcement: tiny maxBytes should abort without packing
+  QVERIFY(ClipboardFiles::packFiles(inputPaths, 16).empty());
+
+  const std::string packed = ClipboardFiles::packFiles(inputPaths, 1024 * 1024);
+  QVERIFY(!packed.empty());
+
+  const QStringList stagedTop = ClipboardFiles::unpackToStaging(packed, stageDir.path());
+  QCOMPARE(stagedTop.size(), 3);
+  QCOMPARE(QFileInfo(stagedTop.at(0)).fileName(), QStringLiteral("项目报告.pdf"));
+  QCOMPARE(QFileInfo(stagedTop.at(1)).fileName(), QStringLiteral("合同.docx"));
+  QCOMPARE(QFileInfo(stagedTop.at(2)).fileName(), QStringLiteral("附件目录"));
+
+  QFile outPdf(stagedTop.at(0));
+  QVERIFY(outPdf.open(QIODevice::ReadOnly));
+  QCOMPARE(outPdf.readAll(), pdfBytes);
+
+  QFile outDocx(stagedTop.at(1));
+  QVERIFY(outDocx.open(QIODevice::ReadOnly));
+  QCOMPARE(outDocx.readAll(), docxBytes);
+
+  QFile outXlsx(QDir(stagedTop.at(2)).filePath(QStringLiteral("预算表.xlsx")));
+  QVERIFY(outXlsx.open(QIODevice::ReadOnly));
+  QCOMPARE(outXlsx.readAll(), xlsxBytes);
+
+  // Path traversal defense: craft a raw DFF1 payload containing "../escape.txt"
+  std::string malicious;
+  malicious.append("DFF1", 4);
+  malicious.append("\x00\x00\x00\x01", 4); // 1 entry
+  malicious.push_back('\x00');             // regular file
+  const std::string badPath = "../escape.txt";
+  malicious.push_back(0);
+  malicious.push_back(0);
+  malicious.push_back(0);
+  malicious.push_back(static_cast<char>(badPath.size()));
+  malicious.append(badPath);
+  malicious.append("\x00\x00\x00\x00\x00\x00\x00\x04", 8);
+  malicious.append("evil", 4);
+
+  QList<FileEntry> decoded;
+  QVERIFY(!ClipboardFiles::decodeEntries(malicious, decoded));
+  QVERIFY(ClipboardFiles::unpackToStaging(malicious, stageDir.path()).isEmpty());
 }
 
 QTEST_MAIN(ClipboardTests)

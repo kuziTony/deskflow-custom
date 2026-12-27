@@ -19,7 +19,8 @@
 
 ClientProxy1_6::ClientProxy1_6(const std::string &name, deskflow::IStream *stream, Server *server, IEventQueue *events)
     : ClientProxy1_5(name, stream, server, events),
-      m_events(events)
+      m_events(events),
+      m_clipboardSender(stream, events)
 {
   m_events->addHandler(EventTypes::ClipboardSending, this, [this](const auto &e) {
     ClipboardChunk::send(getStream(), e.getDataObject());
@@ -41,10 +42,9 @@ void ClientProxy1_6::setClipboard(ClipboardID id, const IClipboard *clipboard)
 
     std::string data = m_clipboard[id].m_clipboard.marshall();
 
-    size_t size = data.size();
-    LOG_DEBUG("sending clipboard %d to \"%s\"", id, getName().c_str());
+    LOG_DEBUG("sending clipboard %d to \"%s\" size=%zu", id, getName().c_str(), data.size());
 
-    StreamChunker::sendClipboard(data, size, id, 0, m_events, this);
+    m_clipboardSender.send(id, 0, std::move(data));
   }
 }
 
@@ -57,6 +57,10 @@ bool ClientProxy1_6::recvClipboard()
   auto r = ClipboardChunk::assemble(
       getStream(), m_clipboardDataCached, id, seq, m_clipboardChunkState, m_server->getMaximumClipboardSizeBytes()
   );
+
+  if (r == TransferState::Started || r == TransferState::InProgress || r == TransferState::Finished) {
+    resetHeartbeatTimer();
+  }
 
   if (r == TransferState::Started) {
     size_t size = ClipboardChunk::getExpectedSize(m_clipboardChunkState);

@@ -249,6 +249,14 @@ void Settings::upgradeSettings()
       m_settings->setValue(Settings::Computer::Aliases.arg(name), aliases);
     }
   }
+
+  static const auto kClipboardSizeMigratedKey = QStringLiteral("migrations/clipboardSize256");
+  if (m_stateSettings && !m_stateSettings->value(kClipboardSizeMigratedKey, false).toBool()) {
+    m_stateSettings->setValue(kClipboardSizeMigratedKey, true);
+    if (m_settings->contains(Server::ClipboardSize) && m_settings->value(Server::ClipboardSize).toUInt() == 3) {
+      m_settings->setValue(Server::ClipboardSize, defaultValue(Server::ClipboardSize));
+    }
+  }
 }
 
 void Settings::cleanSettings()
@@ -385,7 +393,7 @@ QVariant Settings::defaultValue(const QString &key)
     return 250;
 
   if (key == Server::ClipboardSize)
-    return 3; // 3 MiB
+    return 256; // 256 MiB
 
   return QVariant();
 }

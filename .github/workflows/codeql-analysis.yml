@@ -28,6 +28,7 @@ concurrency:
 
 jobs:
   codeql:
+    if: github.repository == 'deskflow/deskflow'
     runs-on: ubuntu-latest
     container: debian:trixie-slim
     timeout-minutes: 20

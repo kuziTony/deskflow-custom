@@ -42,8 +42,14 @@ if(WIN32)
     MSWindowsClipboardBitmapConverter.h
     MSWindowsClipboardFacade.cpp
     MSWindowsClipboardFacade.h
+    MSWindowsClipboardFilesConverter.cpp
+    MSWindowsClipboardFilesConverter.h
     MSWindowsClipboardHTMLConverter.cpp
     MSWindowsClipboardHTMLConverter.h
+    MSWindowsClipboardImageDIBConverter.cpp
+    MSWindowsClipboardImageDIBConverter.h
+    MSWindowsClipboardPNGConverter.cpp
+    MSWindowsClipboardPNGConverter.h
     MSWindowsClipboardUTF16Converter.cpp
     MSWindowsClipboardUTF16Converter.h
     MSWindowsComputer.cpp
@@ -84,6 +90,8 @@ elseif(APPLE)
     OSXClipboardBMPConverter.h
     OSXClipboardHTMLConverter.cpp
     OSXClipboardHTMLConverter.h
+    OSXClipboardPasteboard.h
+    OSXClipboardPasteboard.mm
     OSXClipboardTextConverter.cpp
     OSXClipboardTextConverter.h
     OSXClipboardUTF8Converter.cpp
@@ -186,10 +194,15 @@ elseif(UNIX)
   endif()
 endif()
 
+list(APPEND PLATFORM_SOURCES
+  ClipboardImageUtils.cpp
+  ClipboardImageUtils.h
+)
+
 # wayland.h is included to check for wayland support
 add_library(platform STATIC ${PLATFORM_SOURCES})
 
-target_link_libraries(platform PUBLIC client ${libs})
+target_link_libraries(platform PUBLIC client ${libs} PRIVATE Qt6::Gui)
 
 if(UNIX)
   target_link_libraries(platform PRIVATE net app)

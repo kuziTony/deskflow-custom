@@ -11,6 +11,7 @@
 #include "base/Log.h"
 #include "platform/OSXClipboardBMPConverter.h"
 #include "platform/OSXClipboardHTMLConverter.h"
+#include "platform/OSXClipboardPasteboard.h"
 #include "platform/OSXClipboardTextConverter.h"
 #include "platform/OSXClipboardUTF16Converter.h"
 #include "platform/OSXClipboardUTF8Converter.h"
@@ -39,6 +40,7 @@ OSXClipboard::OSXClipboard() : m_time(0), m_pboard(nullptr)
   if (syncErr != noErr) {
     LOG_WARN("failed to syncronize clipboard: error %i", syncErr);
   }
+  m_lastChangeCount = deskflow::platform::osxPasteboardChangeCount();
 }
 
 OSXClipboard::~OSXClipboard()
@@ -58,6 +60,8 @@ bool OSXClipboard::empty()
     return false;
   }
 
+  m_ownedChangeCount = deskflow::platform::osxPasteboardChangeCount();
+  m_lastChangeCount = m_ownedChangeCount;
   return true;
 }
 
@@ -69,10 +73,15 @@ bool OSXClipboard::synchronize()
   PasteboardSyncFlags flags = PasteboardSynchronize(m_pboard);
   LOG_VERBOSE("flags: %x", flags);
 
-  if (flags & kPasteboardModified) {
-    return true;
+  const long currentCount = deskflow::platform::osxPasteboardChangeCount();
+  if (currentCount == m_lastChangeCount) {
+    return false;
   }
-  return false;
+  m_lastChangeCount = currentCount;
+  if (currentCount == m_ownedChangeCount) {
+    return false;
+  }
+  return true;
 }
 
 void OSXClipboard::add(Format format, const std::string &data)
@@ -81,6 +90,25 @@ void OSXClipboard::add(Format format, const std::string &data)
     return;
 
   LOG_DEBUG("add %d bytes to clipboard format: %d", data.size(), format);
+  if (format == IClipboard::Format::Files) {
+    LOG_DEBUG("format of data to be added to clipboard was kFiles");
+    if (deskflow::platform::osxPasteboardWriteFiles(data)) {
+      PasteboardSynchronize(m_pboard);
+      m_ownedChangeCount = deskflow::platform::osxPasteboardChangeCount();
+      m_lastChangeCount = m_ownedChangeCount;
+    }
+    return;
+  }
+
+  if (format == IClipboard::Format::Image) {
+    LOG_DEBUG("format of data to be added to clipboard was kImage");
+    if (deskflow::platform::osxPasteboardWritePngImage(m_pboard, data)) {
+      m_ownedChangeCount = deskflow::platform::osxPasteboardChangeCount();
+      m_lastChangeCount = m_ownedChangeCount;
+    }
+    return;
+  }
+
   if (format == IClipboard::Format::Text) {
     LOG_DEBUG("format of data to be added to clipboard was kText");
   } else if (format == IClipboard::Format::Bitmap) {
@@ -98,7 +126,7 @@ void OSXClipboard::add(Format format, const std::string &data)
       std::string osXData = converter->fromIClipboard(data);
       CFStringRef flavorType = converter->getOSXFormat();
       CFDataRef dataRef = CFDataCreate(kCFAllocatorDefault, (uint8_t *)osXData.data(), osXData.size());
-      PasteboardItemID itemID = 0;
+      PasteboardItemID itemID = reinterpret_cast<PasteboardItemID>(1);
 
       if (dataRef) {
         PasteboardPutItemFlavor(m_pboard, itemID, flavorType, dataRef, kPasteboardFlavorNoFlags);
@@ -108,6 +136,8 @@ void OSXClipboard::add(Format format, const std::string &data)
       }
     }
   }
+  m_ownedChangeCount = deskflow::platform::osxPasteboardChangeCount();
+  m_lastChangeCount = m_ownedChangeCount;
 }
 
 bool OSXClipboard::open(Time time) const
@@ -116,6 +146,7 @@ bool OSXClipboard::open(Time time) const
     return false;
 
   LOG_DEBUG("opening clipboard");
+  PasteboardSynchronize(m_pboard);
   m_time = time;
   return true;
 }
@@ -136,8 +167,20 @@ bool OSXClipboard::has(Format format) const
   if (m_pboard == nullptr)
     return false;
 
+  if (format == Format::Files) {
+    return deskflow::platform::osxPasteboardHasFiles();
+  }
+  if (format == Format::Image) {
+    return deskflow::platform::osxPasteboardHasImage();
+  }
+  if (format == Format::Bitmap && deskflow::platform::osxPasteboardHasFiles()) {
+    return false;
+  }
+
   PasteboardItemID item;
-  PasteboardGetItemIdentifier(m_pboard, (CFIndex)1, &item);
+  if (PasteboardGetItemIdentifier(m_pboard, (CFIndex)1, &item) != noErr) {
+    return false;
+  }
 
   for (ConverterList::const_iterator index = m_converters.begin(); index != m_converters.end(); ++index) {
     IOSXClipboardConverter *converter = *index;
@@ -165,7 +208,16 @@ std::string OSXClipboard::get(Format format) const
   if (m_pboard == nullptr)
     return result;
 
-  PasteboardGetItemIdentifier(m_pboard, (CFIndex)1, &item);
+  if (format == Format::Files) {
+    return deskflow::platform::osxPasteboardReadFiles();
+  }
+  if (format == Format::Image) {
+    return deskflow::platform::osxPasteboardReadImageAsPng();
+  }
+
+  if (PasteboardGetItemIdentifier(m_pboard, (CFIndex)1, &item) != noErr) {
+    return result;
+  }
 
   // find the converter for the first clipboard format we can handle
   IOSXClipboardConverter *converter = nullptr;

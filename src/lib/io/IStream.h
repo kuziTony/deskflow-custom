@@ -102,6 +102,16 @@ public:
   */
   virtual uint32_t getSize() const = 0;
 
+  //! Get bytes queued for writing
+  /*!
+  Returns an estimate of buffered outgoing bytes waiting to be flushed.
+  Streams without output buffering return zero.
+  */
+  virtual uint32_t getOutputSize() const
+  {
+    return 0;
+  }
+
   //@}
 };
 

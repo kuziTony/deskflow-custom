@@ -29,7 +29,8 @@
 ServerProxy::ServerProxy(Client *client, deskflow::IStream *stream, IEventQueue *events)
     : m_client(client),
       m_stream(stream),
-      m_events(events)
+      m_events(events),
+      m_clipboardSender(stream, events)
 {
   assert(m_client != nullptr);
   assert(m_stream != nullptr);
@@ -367,7 +368,7 @@ void ServerProxy::onClipboardChanged(ClipboardID id, const IClipboard *clipboard
   std::string data = IClipboard::marshall(clipboard);
   LOG_DEBUG("sending clipboard %d seqnum=%d", id, m_seqNum);
 
-  StreamChunker::sendClipboard(data, data.size(), id, m_seqNum, m_events, this);
+  m_clipboardSender.send(id, m_seqNum, std::move(data));
 }
 
 void ServerProxy::flushCompressedMouse()
@@ -537,6 +538,10 @@ void ServerProxy::setClipboard()
   auto r = ClipboardChunk::assemble(
       m_stream, m_clipboardDataCached, id, seq, m_clipboardChunkState, m_client->getMaximumClipboardReceiveSizeBytes()
   );
+
+  if (r == TransferState::Started || r == TransferState::InProgress || r == TransferState::Finished) {
+    resetKeepAliveAlarm();
+  }
 
   if (r == TransferState::Started) {
     size_t size = ClipboardChunk::getExpectedSize(m_clipboardChunkState);

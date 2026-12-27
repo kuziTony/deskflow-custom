@@ -7,7 +7,9 @@
 
 #include "ClipboardChunksTests.h"
 
+#include "MockEventQueue.h"
 #include "deskflow/ClipboardChunk.h"
+#include "deskflow/ClipboardChunkSender.h"
 #include "deskflow/ProtocolTypes.h"
 #include "deskflow/ProtocolUtil.h"
 #include "io/IStream.h"
@@ -334,6 +336,109 @@ void ClipboardChunksTests::assembleAcceptsStartDuringOversizeTransfer()
   QCOMPARE(ClipboardChunk::assemble(&stream, cached, id, seq, state, 4), TransferState::InProgress);
   QCOMPARE(ClipboardChunk::assemble(&stream, cached, id, seq, state, 4), TransferState::Finished);
   QCOMPARE(cached, std::string("WXYZ"));
+}
+
+void ClipboardChunksTests::pacedSenderStreamsMultiChunkPayload()
+{
+  // Create a 400 KiB payload spanning multiple 128 KiB chunks
+  std::string payload(400 * 1024, '\0');
+  for (size_t i = 0; i < payload.size(); ++i) {
+    payload[i] = static_cast<char>((i * 31 + 17) & 0xff);
+  }
+
+  BufferWriteStream writeStream;
+  MockEventQueue events;
+  ClipboardChunkSender sender(&writeStream, &events);
+  sender.send(0, 7, payload);
+  QVERIFY(!sender.hasPending());
+
+  MemoryStream readStream;
+  readStream.push(writeStream.str());
+
+  ClipboardChunkAssemblyState state;
+  std::string assembled;
+  ClipboardID id = 99;
+  uint32_t seq = 0;
+  int chunkCount = 0;
+  TransferState lastState = TransferState::Error;
+
+  while (readStream.isReady()) {
+    char code[4] = {};
+    QCOMPARE(readStream.read(code, 4), 4u);
+    QCOMPARE(std::memcmp(code, "DCLP", 4), 0);
+    lastState = ClipboardChunk::assemble(&readStream, assembled, id, seq, state, 1024 * 1024);
+    if (lastState == TransferState::InProgress) {
+      ++chunkCount;
+    }
+  }
+
+  QCOMPARE(lastState, TransferState::Finished);
+  QCOMPARE(id, static_cast<ClipboardID>(0));
+  QCOMPARE(seq, 7u);
+  QVERIFY(chunkCount >= 4);
+  QCOMPARE(assembled, payload);
+}
+
+void ClipboardChunksTests::pacedSenderSupersedesInFlightTransfer()
+{
+  class PacedTimerEventQueue : public MockEventQueue
+  {
+  public:
+    EventQueueTimer *newTimer(double, void *) override
+    {
+      return reinterpret_cast<EventQueueTimer *>(0x1);
+    }
+  };
+
+  class BackpressuredWriteStream : public BufferWriteStream
+  {
+  public:
+    uint32_t getOutputSize() const override
+    {
+      return simulatedBacklog;
+    }
+
+    uint32_t simulatedBacklog = 0;
+  };
+
+  BackpressuredWriteStream writeStream;
+  writeStream.simulatedBacklog = ClipboardChunkSender::kMaxOutputBacklog;
+  PacedTimerEventQueue events;
+  ClipboardChunkSender sender(&writeStream, &events);
+
+  std::string oldPayload(300 * 1024, 'A');
+  std::string newPayload(200 * 1024, 'B');
+
+  // Start old transfer while backpressured: should pause mid-flight
+  sender.send(0, 1, oldPayload);
+  QVERIFY(sender.hasPending());
+
+  // Supersede with new transfer on the same ClipboardID and relieve backpressure
+  writeStream.simulatedBacklog = 0;
+  sender.send(0, 2, newPayload);
+  while (sender.hasPending()) {
+    sender.pump();
+  }
+
+  MemoryStream readStream;
+  readStream.push(writeStream.str());
+
+  ClipboardChunkAssemblyState state;
+  std::string assembled;
+  ClipboardID id = 99;
+  uint32_t seq = 0;
+  TransferState lastState = TransferState::Error;
+
+  while (readStream.isReady()) {
+    char code[4] = {};
+    QCOMPARE(readStream.read(code, 4), 4u);
+    QCOMPARE(std::memcmp(code, "DCLP", 4), 0);
+    lastState = ClipboardChunk::assemble(&readStream, assembled, id, seq, state, 1024 * 1024);
+  }
+
+  QCOMPARE(lastState, TransferState::Finished);
+  QCOMPARE(seq, 2u);
+  QCOMPARE(assembled, newPayload);
 }
 
 QTEST_MAIN(ClipboardChunksTests)

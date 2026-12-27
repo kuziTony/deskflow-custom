@@ -5,7 +5,7 @@ if (WIN32)
   create_test(
     NAME MSWindowsClipboardTests
     DEPENDS platform
-    LIBS base arch
+    LIBS base arch Qt6::Gui
     SOURCE MSWindowsClipboardTests.cpp
     WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/src/lib/platform"
   )
@@ -13,7 +13,7 @@ elseif(APPLE)
   create_test(
     NAME OSXClipboardTests
     DEPENDS platform
-    LIBS base arch
+    LIBS base arch Qt6::Gui
     SOURCE OSXClipboardTests.cpp
     WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/src/lib/platform"
   )

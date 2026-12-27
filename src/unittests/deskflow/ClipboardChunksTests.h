@@ -22,6 +22,8 @@ private Q_SLOTS:
   void assembleRefusesExpectedSizeBeyondLimit();
   void assembleDiscardsOversizeTransferThenAcceptsNext();
   void assembleAcceptsStartDuringOversizeTransfer();
+  void pacedSenderStreamsMultiChunkPayload();
+  void pacedSenderSupersedesInFlightTransfer();
 
 private:
   Log m_log;
