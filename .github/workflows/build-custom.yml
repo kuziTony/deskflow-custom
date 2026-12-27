@@ -163,8 +163,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release delete custom-latest --cleanup-tag --yes || true
+          gh release delete custom-latest --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes || true
           gh release create custom-latest dist/* \
+            --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "Deskflow Custom Build (Windows .msi + macOS .dmg)" \
             --notes-file release-notes.md
